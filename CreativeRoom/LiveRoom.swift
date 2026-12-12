@@ -45,7 +45,7 @@ struct RoomMember: Codable, Equatable, Identifiable {
         return NSColor(calibratedHue: (Double(colorIndex) * 0.61803398875).truncatingRemainder(dividingBy:1), saturation:0.65, brightness:0.87, alpha:1)
     }
 }
-struct RoomPointer: Codable { var page: UUID; var point: CGPoint?; var camera: RoomCamera?; var selection: Set<UUID>?; var draft: RoomDraft? }
+struct RoomPointer: Codable { var page: UUID; var point: CGPoint?; var camera: RoomCamera?; var selection: Set<UUID>?; var draft: RoomDraft?; var transfer: RoomTransferSignal? }
 enum RoomPacket: Codable {
     case hello(StudioIdentity, streamsMedia: Bool? = nil, fastMedia: Bool? = nil), profile(StudioIdentity), roster([RoomMember])
     case welcome(String, String, LiveValue, [RoomMember], streamsMedia: Bool? = nil, fastMedia: Bool? = nil, revision: Int? = nil) // guest ID, document title, snapshot, roster
@@ -84,7 +84,7 @@ final class PeerProcess {
 
         func replace(with pointer: RoomPointer) -> Bool {
             lock.lock(); defer { lock.unlock() }
-            guard let old = latest, old.page == pointer.page else { return false }
+            guard let old = latest, old.page == pointer.page, old.transfer == nil, pointer.transfer == nil else { return false }
             var next = pointer
             // A nil draft leaves the previous draft visible. An empty one clears it.
             if next.draft == nil { next.draft = old.draft }
@@ -223,6 +223,13 @@ final class PeerProcess {
     private var hostID = "", secret = "", generation = UUID()
     private var bridge: PeerProcess?
     @Published private(set) var serverSession: ServerSession?
+    @Published private(set) var transfers = RoomTransfers() {
+        didSet {
+            if oldValue.receiving.isEmpty != transfers.receiving.isEmpty {
+                document?.serverSync?.objectWillChange.send()
+            }
+        }
+    }
     @Published private(set) var savingToServer = false
 
     private(set) var reconnecting = false
@@ -385,9 +392,11 @@ final class PeerProcess {
         serverSession = nil
         savingToServer = false
         generation = UUID(); setupTimeout?.cancel(); setupTimeout = nil; bridge?.stop(); bridge = nil
+        transfers = RoomTransfers()
+        mediaPreviews.removeAll()
         drafts.removeAll(); draftChanges.send(); profileChanges = nil; phase = .offline; members = []; invite = nil; pointers = [:]; pending = []
         presenceTimer?.invalidate(); presenceTimer = nil; lastPresence = 0
-        following = nil; peerAccess = [:]; streamingPeers.removeAll(); fastPeers.removeAll(); mediaPreviews.removeAll(); joiningPreview = nil
+        following = nil; peerAccess = [:]; streamingPeers.removeAll(); fastPeers.removeAll(); joiningPreview = nil
         commentInvite = nil; commentSecret = ""; joinedDesign = nil; sizeEstimate = 0; canonical = nil; secret = ""; myID = ""; hostID = ""; nextColor = 1; notice = reason; redraw.send()
     }
     func leaveSession() {
@@ -450,7 +459,7 @@ final class PeerProcess {
             streamingPeers.remove(id); fastPeers.remove(id)
             mediaPreviews.removeAll { $0.author == id }
             if hosting {
-                drafts[id] = nil; draftChanges.send(); peerAccess[id] = nil; if following == id { following = nil }; members.removeAll { $0.id == id }; pointers[id] = nil; broadcast(.roster(members)); redraw.send()
+                drafts[id] = nil; draftChanges.send(); peerAccess[id] = nil; if following == id { following = nil }; members.removeAll { $0.id == id }; updateRecipients(members); pointers[id] = nil; broadcast(.roster(members)); redraw.send()
             } else if id == hostID { hostDisconnected() }
         case "malformed":
             if hosting, let id = msg.id { bridge?.send(PeerIO(kind:"drop",id:id)) }
@@ -475,6 +484,7 @@ final class PeerProcess {
                 members.append(RoomMember(id:id, profile:profile, colorIndex:nextColor, access:access)); nextColor += 1
                 send(.welcome(id,doc.tabTitle,canonical,members, streamsMedia: true, fastMedia: true),id)
                 broadcast(.roster(members),except:id)
+                signal(.ready)
                 for (peer,var p) in pointers { p.draft = drafts[peer]?.1; send(.cursor(peer,p),id) }
                 return
             }
@@ -534,13 +544,17 @@ final class PeerProcess {
                     if let error = connections.error { notice = error }
                 }
                 broadcastCamera()
+                signal(.ready)
                 DocumentTabs.shared.refreshTitle(doc)
             case let .roster(list) where phase == .joined:
                 guard list.allSatisfy({ $0.profile.valid && $0.colorIndex >= 0 }), Set(list.map(\.id)).count == list.count else { return }
                 if let following, !list.contains(where:{ $0.id == following }) { self.following = nil }
                 mediaPreviews.removeAll { preview in !list.contains { $0.id == preview.author } };
                 drafts = drafts.filter { key,_ in list.contains { $0.id == key } }; draftChanges.send()
+                let added = list.contains { member in !members.contains { $0.id == member.id } }
+                updateRecipients(list)
                 members = list; pointers = pointers.filter { key,_ in list.contains { $0.id == key } }; redraw.send()
+                if added { signal(.ready) }
             case let .commit(author,tag,patch) where phase == .joined:
                 defer { finishPreview(author: author, tag: tag) }
                 guard let base = canonical else { return }
@@ -556,7 +570,9 @@ final class PeerProcess {
                     if author == myID { pending.removeAll { $0.0 == tag } }
                     try rebase()
                 }
+                applied(author, tag)
             case let .rejected(tag):
+                if transfers.waiting[tag] != nil { transfers.waiting[tag] = nil }
                 pending.removeAll { $0.0 == tag }; try rebase(); notice = "An edit conflicted with another change and could not be applied."
             case let .cursor(peer,p) where validPointer(p) && peer != myID: receivePointer(p, from:peer)
             default: break
@@ -564,6 +580,7 @@ final class PeerProcess {
         }
     }
     private func commit(_ edits: LiveEdits, submitted: LiveEdits, author: String, tag: UUID) {
+        applied(author, tag)
         if fastPeers.contains(author), edits == submitted {
             // The sender already has every original byte in this transaction.
             send(.accepted(tag), author)
@@ -584,12 +601,22 @@ final class PeerProcess {
                   base.boards.contains(where: { $0.id == board.id }) else { continue }
             boards[board.id] = try RoomDraft(from: previous, to: board)
         }
+        let key = RoomTransfers.Key(author: author, tag: tag)
+        if transfers.receiving[key] == nil {
+            // An older peer may only have sent a thumbnail.
+            transfers.receiving[key] = []
+        }
         mediaPreviews.append(MediaPreview(author: author, tag: tag, boards: boards))
         draftChanges.send()
         return true
     }
 
     private func finishPreview(author: String, tag: UUID) {
+        let key = RoomTransfers.Key(author: author, tag: tag)
+        if transfers.receiving[key] != nil {
+            transfers.receiving[key] = nil
+            redraw.send()
+        }
         guard mediaPreviews.contains(where: { $0.author == author && $0.tag == tag }) else { return }
         mediaPreviews.removeAll { $0.author == author && $0.tag == tag }
         draftChanges.send()
@@ -620,26 +647,93 @@ final class PeerProcess {
             if let base = canonical,
                let patch = try LiveEdits.movement(previous, next) ?? LiveEdits.typing(previous, next)
                     ?? LiveEdits.layerChanges(previous, next) {
-                let tag = UUID()
                 if hosting {
                     let updated = try patch.applied(to:base)
                     try checkSize(updated, increment:patch); canonical = updated
-                    broadcast(.commit(myID,tag,patch))
-                } else { pending.append((tag,patch)); send(.edit(tag,patch),hostID) }
+                }
+                submit(patch, in: next)
                 return
             }
             let after = try LiveValue.tree(next)
             let edits = LiveEdits(try LiveValue.tree(previous),after)
             guard !edits.changes.isEmpty else { return }
             try checkSize(after)
-            let tag = UUID()
-            if hosting { canonical = after; broadcast(.commit(myID,tag,edits)) }
-            else { pending.append((tag,edits)); send(.edit(tag,edits),hostID) }
+            if hosting { canonical = after }
+            submit(edits, in: next)
         } catch {
             if serverSession != nil { serverFailed(allowRetry: false) }
             else { stop("This edit exceeded the session limits. Your changes are still in the local document.") }
         }
     }
+    private func submit(_ edits: LiveEdits, in design: Design) {
+        guard !hosting || members.count > 1 else { return }
+        let parts = edits.transferParts(in: design)
+        if !parts.isEmpty {
+            var recipients = transfers.capable
+            if !hosting { recipients.insert(myID) } // Also wait for the authoritative commit.
+            if !recipients.isEmpty {
+                let tags = parts.map { $0.0.tag }
+                for tag in tags { transfers.waiting[tag] = recipients }
+                expireTransfers(tags, from: myID)
+            }
+            signal(.begin(parts.map { $0.0 }))
+        }
+        func enqueue(_ tag: UUID, _ patch: LiveEdits) {
+            if hosting { broadcast(.commit(myID, tag, patch)) }
+            else { pending.append((tag, patch)); send(.edit(tag, patch), hostID) }
+        }
+        if parts.isEmpty { enqueue(UUID(), edits) }
+        else { for (part, patch) in parts { enqueue(part.tag, patch) } }
+    }
+
+    private func updateRecipients(_ roster: [RoomMember]) {
+        let active = Set(roster.map(\.id))
+        let interrupted = transfers.receiving.keys.contains { !active.contains($0.author) }
+        transfers.retain(active)
+        if interrupted {
+            notice = "A teammate disconnected before the transfer finished. Some items may be missing."
+        }
+    }
+
+    private func signal(_ signal: RoomTransferSignal) {
+        guard connected, let board = document?.design.boards.first else { return }
+        let pointer = RoomPointer(page: board.id, transfer: signal)
+        if hosting { broadcast(.cursor(myID, pointer)) }
+        else { send(.cursor(myID, pointer), hostID) }
+    }
+
+    private func applied(_ author: String, _ tag: UUID) {
+        if author == myID { acknowledge(myID, tag) }
+        else if transfers.receiving[.init(author: author, tag: tag)] != nil { signal(.applied(tag)) }
+    }
+
+    // A stalled client must not leave an overlay or a delivery receipt alive
+    // indefinitely. A timeout only clears transient UI, never a pending edit.
+    private func expireTransfers(_ tags: [UUID], from peer: String) {
+        let token = generation
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(300))
+            guard let self, self.generation == token else { return }
+            var expired = false
+            for tag in tags {
+                if peer == self.myID {
+                    guard self.transfers.waiting[tag] != nil else { continue }
+                    self.transfers.waiting[tag] = nil
+                } else {
+                    guard self.transfers.receiving[.init(author: peer, tag: tag)] != nil else { continue }
+                    self.finishPreview(author: peer, tag: tag)
+                }
+                expired = true
+            }
+            if expired { self.notice = "Transfer still unconfirmed. Check that everyone has the latest changes." }
+        }
+    }
+
+    private func acknowledge(_ peer: String, _ tag: UUID) {
+        guard var waiting = transfers.waiting[tag], waiting.remove(peer) != nil else { return }
+        transfers.waiting[tag] = waiting.isEmpty ? nil : waiting
+    }
+
     private func profileChanged(_ p: StudioIdentity) {
         if hosting { if !members.isEmpty { members[0].profile = p }; broadcast(.roster(members)) }
         else if phase == .joined { send(.profile(p),hostID) }
@@ -650,6 +744,21 @@ final class PeerProcess {
         return abs(point.x) < 1e10 && abs(point.y) < 1e10
     }
     private func receivePointer(_ p: RoomPointer, from peer: String) {
+        if let signal = p.transfer {
+            guard let member = members.first(where: { $0.id == peer }) else { return }
+            switch signal {
+            case .ready: transfers.capable.insert(peer)
+            case .applied(let tag): acknowledge(peer, tag)
+            case .begin(let parts) where member.access != .comment:
+                guard transfers.begin(parts, from: peer) else { return }
+                expireTransfers(parts.map(\.tag), from: peer)
+                redraw.send()
+            case let .preview(tag, edits) where serverSession != nil && transfers.receiving[.init(author: peer, tag: tag)] != nil:
+                _ = try? displayPreview(edits, author: peer, tag: tag)
+            default: break
+            }
+            return
+        }
         let prior = pointers[peer]
         let changed = prior?.camera != p.camera
         var pointer = p

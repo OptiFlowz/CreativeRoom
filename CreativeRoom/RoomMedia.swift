@@ -214,6 +214,22 @@ enum RoomMessageWriter {
         return nil
     }
 
+    // Server messages are ordinary JSON. Reuse the peer thumbnail encoder,
+    // but keep previews below the server's presence packet limit.
+    static func serverPreview(_ packet: RoomPacket) throws -> Data? {
+        guard case .edit(_, let edits) = packet, edits.changes.contains(where: { $0.value?.carriesMedia == true }),
+              let path = edits.changes.first?.path, path.count > 1, case .item(let page) = path[1],
+              let pageID = UUID(uuidString: page) else { return nil }
+        let message = PeerIO(kind: "send", packet: packet)
+        let media = RoomMedia()
+        let metadata = try media.encoder().encode(message)
+        guard metadata.count < 512 * 1024,
+              case let .mediaPreview(.edit(tag, patch))? = try preview(of: message, metadata: metadata, assets: media.assets)?.packet else { return nil }
+        let pointer = RoomPointer(page: pageID, transfer: .preview(tag, patch))
+        let data = try JSONEncoder().encode(RoomPacket.cursor("", pointer))
+        return data.count <= 1 << 20 ? data : nil
+    }
+
     private static func preview(of message: PeerIO, metadata: Data, assets: [Data]) throws -> PeerIO? {
         switch message.packet {
         case .welcome, .edit, .commit: break

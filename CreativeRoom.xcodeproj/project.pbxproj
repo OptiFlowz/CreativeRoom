@@ -38,6 +38,7 @@
 		2AED675CDEDAF920F061A8AC /* ComponentProperties.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EE8A4790113D6AE50759E86 /* ComponentProperties.swift */; };
 		2B82FD95453DF008AB60B470 /* CommentAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07197B2FE0FB73004C161DA5 /* CommentAudio.swift */; };
 		2C71AEED5D0F75E5EC050FAC /* PrototypeState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 424470B5C78AD8EBA4759BB1 /* PrototypeState.swift */; };
+		2ECD2BB1308876513ADA502D /* RoomTransfers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F9038D817082E29A21B01B2 /* RoomTransfers.swift */; };
 		3209987D49448778F1B829F3 /* ProjectServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8FDF1F2E38ABD57F5E5BCFF /* ProjectServer.swift */; };
 		3214D37DAB775EC119EE7D62 /* MockupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE1BC07CC92E22F75D796349 /* MockupTests.swift */; };
 		322FEFA400140278EFC0C930 /* SharedProjectsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F6F45DCAE0DF9D5DF10C5E4 /* SharedProjectsView.swift */; };
@@ -208,6 +209,7 @@
 		28E3FBBAE7CAAE4DF3A722D7 /* QuickCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickCommands.swift; sourceTree = "<group>"; };
 		2A1FE1C740ED4D47D6C9867E /* Roboto.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = Roboto.ttf; sourceTree = "<group>"; };
 		2D59729315FDC9BDF1B52AA2 /* SelectionColors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelectionColors.swift; sourceTree = "<group>"; };
+		2F9038D817082E29A21B01B2 /* RoomTransfers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoomTransfers.swift; sourceTree = "<group>"; };
 		3882780D77C7B7EEC51A44E6 /* ImageRasterCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageRasterCache.swift; sourceTree = "<group>"; };
 		39EC9424468780C1235D5EA9 /* DesignStyles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignStyles.swift; sourceTree = "<group>"; };
 		39ED2EE9EC378A26692031EB /* RichText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichText.swift; sourceTree = "<group>"; };
@@ -468,6 +470,7 @@
 				C664F79C5CCA86B8CCC98758 /* Resize.swift */,
 				39ED2EE9EC378A26692031EB /* RichText.swift */,
 				7AE8C1BE9769DD8A2740259F /* RoomMedia.swift */,
+				2F9038D817082E29A21B01B2 /* RoomTransfers.swift */,
 				2D59729315FDC9BDF1B52AA2 /* SelectionColors.swift */,
 				B47BDF9F34153F10F3B3F6D8 /* SelectionTools.swift */,
 				E3960EB18E4C28319F337885 /* ServerSettings.swift */,
@@ -903,6 +906,7 @@
 				9E793488CE9D4EDBF048F17C /* Resize.swift in Sources */,
 				E273761026DD4DAAAF08389F /* RichText.swift in Sources */,
 				7FC50F6F9665F7527E769C61 /* RoomMedia.swift in Sources */,
+				2ECD2BB1308876513ADA502D /* RoomTransfers.swift in Sources */,
 				F5F71B4E15017E18EBD89300 /* SVGExport.swift in Sources */,
 				1874834C0C95806D5A8306C4 /* SelectionColors.swift in Sources */,
 				6D26662DA515DF4372842D53 /* SelectionTools.swift in Sources */,
@@ -1094,7 +1098,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 132;
+				CURRENT_PROJECT_VERSION = 133;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				INFOPLIST_FILE = CreativeRoom/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -1129,7 +1133,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 132;
+				CURRENT_PROJECT_VERSION = 133;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				INFOPLIST_FILE = CreativeRoom/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (

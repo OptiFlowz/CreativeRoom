@@ -385,6 +385,15 @@ struct ProjectHome: View {
             }
         }.frame(minWidth:770,minHeight:490)
         .coordinateSpace(name: "library")
+        .overlay(alignment: .bottom) {
+            if let transfer = sync.activeTransfer {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(transfer.action + " " + transfer.title + "…").lineLimit(1)
+                }.padding(10).background(.regularMaterial, in: Capsule()).padding()
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay(alignment: .topLeading) {
             if let drag = cardDrag {
                 Label(drag.url.deletingPathExtension().lastPathComponent, systemImage: "doc")

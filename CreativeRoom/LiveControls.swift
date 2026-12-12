@@ -61,9 +61,32 @@ struct LiveControls: View {
     @State private var opened = false
     @State private var copied = false
     @State private var access = RoomAccess.edit
+    private var transferStatus: String? {
+        let incoming = room.transfers.receiving.count
+        if incoming > 0 {
+            let text = room.serverSession == nil ? "Receiving from peers" : "Downloading from server"
+            return incoming > 1 ? "\(text) · \(incoming) left" : text + "…"
+        }
+        if room.transfers.waiting.values.contains(where: { $0.contains(room.myID) }) {
+            return room.serverSession == nil ? "Sending to host…" : "Uploading to server…"
+        }
+        if !room.transfers.waiting.isEmpty { return "Waiting for peers…" }
+        return nil
+    }
+    private func waiting(for member: RoomMember) -> Bool {
+        member.id != room.myID && room.transfers.waiting.values.contains { $0.contains(member.id) }
+    }
+    private func activity(_ status: String) -> some View {
+        HStack(spacing: 5) {
+            ProgressView().controlSize(.mini)
+            Text(status).font(.caption).lineLimit(1)
+        }.help(status)
+    }
     var body: some View {
         HStack(spacing:4) {
-            if let url = room.document?.fileURL, room.document?.serverSync != nil {
+            if let status = transferStatus {
+                activity(status)
+            } else if let url = room.document?.fileURL, room.document?.serverSync != nil {
                 SyncLabel(url: url).fixedSize()
             } else if let session = room.serverSession, room.connected {
                 Image(systemName: room.savingToServer ? "arrow.triangle.2.circlepath" : "checkmark.icloud")
@@ -79,6 +102,12 @@ struct LiveControls: View {
                         } label: {
                             StudioAvatar(profile:member.profile, size:23)
                                 .overlay(Circle().stroke(Color(nsColor:member.color),lineWidth:2))
+                                .overlay(alignment: .bottomTrailing) {
+                                    if waiting(for: member) {
+                                        Image(systemName: "arrow.down.circle.fill").font(.caption)
+                                            .foregroundStyle(.white, Color.accentColor).background(.black, in: Circle())
+                                    }
+                                }
                         }.buttonStyle(.plain)
                         .help(member.id == room.myID ? "Session details" : "Follow " + member.profile.name)
                     }
@@ -116,7 +145,8 @@ struct LiveControls: View {
                 if let session = room.serverSession {
                     Label(session.server.address.absoluteString, systemImage: "server.rack").lineLimit(2)
                     if room.connected {
-                        if let url = room.document?.fileURL, room.document?.serverSync != nil {
+                        if let status = transferStatus { activity(status) }
+                        else if let url = room.document?.fileURL, room.document?.serverSync != nil {
                             SyncLabel(url: url)
                         } else { Text(room.savingToServer ? "Saving changes…" : "Saved on server") }
                         if let sync = room.document?.serverSync {
@@ -148,6 +178,7 @@ struct LiveControls: View {
                                     VStack(alignment:.leading) { Text(m.profile.name); Text(verbatim:"@"+m.profile.username).font(.caption).foregroundStyle(.secondary) }
                                     Spacer()
                                     if m.id == room.myID { Text("You").font(.caption) }
+                                    if waiting(for: m) { Text("Updating…").font(.caption).foregroundStyle(.secondary) }
                                     if m.access == .comment { Image(systemName:"bubble.left").help("Can comment") }
                                     if m.id != room.myID {
                                         Button(room.following == m.id ? "Unfollow" : "Follow") {

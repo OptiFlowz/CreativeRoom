@@ -95,8 +95,49 @@ final class ProjectServerTests: XCTestCase {
         annotated.boards[0].comments = [thread]
         a.replace(with: annotated)
         try await wait("Voice comment") { !a.room.savingToServer && b.design == annotated }
+        try await wait("Peer feedback") { a.room.transfers.capable.contains(b.room.myID) }
+        let pages = try transferPages()
+        var full = annotated
+        full.boards[0].layers += pages
+        var announced = false, partial = false, preview = false
+        let activity = b.room.$transfers.sink { state in
+            if state.receiving.count == 2 && b.design == annotated {
+                let frames = state.receiving.values.flatMap { $0 }.map(\.rect)
+                announced = frames.contains(pages[0].rect) && frames.contains(pages[2].rect)
+            }
+        }
+        let layers = b.$design.sink { design in
+            if design.boards[0].layers.last?.id == pages[1].id {
+                partial = true
+                XCTAssertTrue(design.hasReadableStructure)
+            }
+        }
+        let thumbnails = b.room.draftChanges.sink {
+            if let board = b.room.preview(on: b.design.boards[0]),
+               let bytes = board.layers.first(where: { $0.id == pages[1].id })?.paint?.imageData,
+               bytes.count < (pages[1].paint?.imageData?.count ?? 0), NSImage(data: bytes) != nil { preview = true }
+        }
+        defer { activity.cancel(); layers.cancel(); thumbnails.cancel() }
+        a.replace(with: full)
+        XCTAssertEqual(a.room.transfers.waiting.count, 2)
+        try await wait("Both pages applied") {
+            !a.room.savingToServer && a.room.transfers.waiting.isEmpty && b.room.transfers.receiving.isEmpty && b.design == full
+        }
+        XCTAssertTrue(announced)
+        XCTAssertTrue(preview)
+        XCTAssertTrue(partial)
+        let original = try await server.download(project.id)
+        XCTAssertEqual(original.boards[0].layers, full.boards[0].layers)
+        // Drop the sender between the announcement and the next page.
+        let incomplete = RoomTransferPart(tag: UUID(), boxes: [.init(page: full.boards[0].id, rect: pages[0].rect)])
+        let signal = RoomPointer(page: full.boards[0].id, transfer: .begin([incomplete]))
+        a.room.serverSession?.send(.cursor(a.room.myID, signal))
+        try await wait("Interrupted page announced") { b.room.transfers.receiving.count == 1 }
         a.room.stop()
         try await wait("Departure") { b.room.members.count == 1 }
+        XCTAssertTrue(b.room.transfers.receiving.isEmpty)
+        XCTAssertNotNil(b.room.notice)
+        XCTAssertEqual(b.design, full)
         var next = b.design
         next.boards[0].addSlide()
         b.replace(with: next)
@@ -201,4 +242,24 @@ final class ProjectServerTests: XCTestCase {
         try await wait("Reload index") { restored.status(other) == "Synced up" }
         XCTAssertEqual(try secondMac.files(in: other.deletingLastPathComponent()).count, 2)
     }
+}
+
+
+// Two independent imported pages. Neither may arrive without its child.
+func transferPages() throws -> [Layer] {
+    let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 512, pixelsHigh: 512,
+        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 32))
+    memset(try XCTUnwrap(bitmap.bitmapData), 255, bitmap.bytesPerRow * bitmap.pixelsHigh)
+    let tiff = try XCTUnwrap(bitmap.tiffRepresentation(using: .none, factor: 1))
+    var pages = [Layer]()
+    for x in [100.0, 700.0] {
+        let page = Layer(kind: .frame, name: "Page", x: x, y: 42, width: 550, height: 800)
+        var image = Layer(kind: .image, name: "Illustration", x: 10, y: 20, width: 400, height: 400)
+        image.parentID = page.id
+        image.imageData = tiff
+        image.migrateImageFill()
+        pages += [page, image]
+    }
+    return pages
 }

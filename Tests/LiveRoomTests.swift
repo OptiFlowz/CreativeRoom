@@ -485,6 +485,27 @@ extension LiveRoomTests {
         late.replace(with: moved)
         try await waitFor("Guest upload reached the host and the other editor") { docs.allSatisfy { $0.design == moved } }
         XCTAssertEqual(sawGuestPreview, [editor.session, host.session])
+        try await waitFor("All peers applied the original") { late.room.transfers.waiting.isEmpty }
+        XCTAssertTrue(docs.allSatisfy { $0.room.transfers.receiving.isEmpty })
+        XCTAssertEqual(late.room.transfers.capable.count, 2)
+
+        var partial = false
+        var loaded = moved
+        let pages = try transferPages()
+        let observer = editor.$design.sink { value in
+            if value.boards[0].layers.last?.id == pages[1].id {
+                partial = true
+                XCTAssertTrue(value.hasReadableStructure)
+                XCTAssertFalse(value.boards[0].layers.contains { $0.id == pages[2].id })
+            }
+        }
+        defer { observer.cancel() }
+        loaded.boards[0].layers += pages
+        late.replace(with: loaded)
+        try await waitFor("Partial pages reached the host and other editor") {
+            docs.allSatisfy { $0.design == loaded && $0.room.transfers.receiving.isEmpty } && late.room.transfers.waiting.isEmpty
+        }
+        XCTAssertTrue(partial)
     }
 }
 

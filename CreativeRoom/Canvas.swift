@@ -324,7 +324,29 @@ final class DrawingView: NSView {
         weak var canvas: DrawingView?
         override var isFlipped: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
-        override func draw(_ dirtyRect: NSRect) { canvas?.drawLivePointers() }
+        private var animation: Timer?
+        override func draw(_ dirtyRect: NSRect) {
+            let visible = canvas?.drawTransfers() == true
+            canvas?.drawLivePointers()
+            if visible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && window != nil {
+                guard animation == nil else { return }
+                let timer = Timer(timeInterval: 1/20, repeats: true) { [weak self] timer in
+                    MainActor.assumeIsolated {
+                        guard let self, self.window != nil else { timer.invalidate(); return }
+                        self.needsDisplay = true
+                    }
+                }
+                animation = timer
+                RunLoop.main.add(timer, forMode: .common)
+            } else {
+                animation?.invalidate()
+                animation = nil
+            }
+        }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window == nil { animation?.invalidate(); animation = nil }
+        }
     }
     private lazy var pointerOverlay: PointerOverlay = {
         let overlay = PointerOverlay(frame:bounds)
@@ -382,6 +404,44 @@ final class DrawingView: NSView {
             roomUpdates = liveRoom?.redraw.sink { [weak self] in self?.pointerOverlay.needsDisplay = true }
         }
     }
+    // Draw only in the non-interactive presence overlay. Placeholders are
+    // never selectable, exported, persisted or included in undo.
+    private func drawTransfers() -> Bool {
+        guard let room = liveRoom, room.connected, !room.transfers.receiving.isEmpty else { return false }
+        let accent = NSColor(hex: "9570FF")
+        let angle = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : CACurrentMediaTime().truncatingRemainder(dividingBy: 1) * 360
+        var visible = false
+        for boxes in room.transfers.receiving.values {
+            for box in boxes where box.page == board.id {
+                let r = box.rect
+                let frame = CGRect(x: origin.x + r.minX * scale, y: origin.y + r.minY * scale,
+                                   width: r.width * scale, height: r.height * scale)
+                let area = frame.intersection(bounds)
+                guard !area.isEmpty else { continue }
+                accent.withAlphaComponent(0.12).setFill()
+                area.fill()
+                let outline = NSBezierPath(rect: frame)
+                outline.setLineDash([5, 4], count: 2, phase: 0)
+                accent.setStroke()
+                outline.lineWidth = 1.5
+                outline.stroke()
+                let radius = min(15, area.width / 2, area.height / 2)
+                guard radius >= 6 else { continue }
+                visible = true
+                let center = CGPoint(x: area.midX, y: area.midY)
+                NSColor.black.withAlphaComponent(0.72).setFill()
+                NSBezierPath(ovalIn: CGRect(x: center.x-radius, y: center.y-radius, width: radius*2, height: radius*2)).fill()
+                let arc = NSBezierPath()
+                arc.appendArc(withCenter: center, radius: radius * 0.54, startAngle: angle, endAngle: angle + 265)
+                arc.lineWidth = 2
+                arc.lineCapStyle = .round
+                NSColor.white.setStroke()
+                arc.stroke()
+            }
+        }
+        return visible
+    }
+
     private func drawLivePointers() {
         guard let room = liveRoom, room.connected else { return }
         var labelRows: [UUID:Int] = [:]

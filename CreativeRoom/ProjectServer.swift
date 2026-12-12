@@ -222,6 +222,9 @@ struct ProjectServer {
         }
         return try JSONDecoder().decode(RoomPacket.self, from: bytes)
     }
+    nonisolated private static func preview(_ packet: RoomPacket) async -> Data? {
+        try? RoomMessageWriter.serverPreview(packet)
+    }
     nonisolated private static func encode(_ packet: RoomPacket) async throws -> Data {
         switch packet {
         case .hello(var identity, _, _):
@@ -246,6 +249,9 @@ struct ProjectServer {
                 var outgoing = packet
                 if let pointer = cursor?.take(), case .cursor(let sender, _) = packet {
                     outgoing = .cursor(sender, pointer)
+                }
+                if case .edit = outgoing, let preview = await Self.preview(outgoing) {
+                    try await socket.send(.data(preview))
                 }
                 let data = try await Self.encode(outgoing)
                 if case .cursor = packet, data.count > 1 << 20 { return }

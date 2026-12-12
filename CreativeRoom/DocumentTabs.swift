@@ -278,7 +278,7 @@ private struct RoomEditor: View {
                         if room.joiningPreview == nil { Color(nsColor: .windowBackgroundColor) }
                         HStack(spacing: 12) {
                             ProgressView().controlSize(.small)
-                            Text(room.reconnecting ? "Reconnecting to server…" : room.joiningPreview == nil ? "Joining shared document…" : "Loading original media…")
+                            Text(room.reconnecting ? "Reconnecting to server…" : room.serverSession != nil ? "Downloading the latest server version…" : room.joiningPreview == nil ? "Receiving shared document…" : "Loading original media…")
                             Button("Cancel") { room.stop(); DocumentTabs.shared.close(document.session) }
                         }
                         .padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))

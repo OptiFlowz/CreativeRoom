@@ -37,6 +37,7 @@ import CryptoKit
     }
     @Published private(set) var changes = 0
     @Published private(set) var error: String?
+    @Published private(set) var activeTransfer: (id: String, title: String, action: String)?
     @Published private var pending = Set<String>()
 
     init(library: ProjectLibrary = ProjectLibrary()) { self.library = library }
@@ -47,6 +48,11 @@ import CryptoKit
     func status(_ url: URL) -> String? {
         guard let key = id(url) ?? id(url, folder: true) else { return nil }
         if !online { return "Offline" }
+        if let activeTransfer, activeTransfer.id == key { return activeTransfer.action + "…" }
+        if let room = document(key)?.room {
+            if !room.transfers.receiving.isEmpty || room.phase == .joining { return "Downloading…" }
+            if room.savingToServer { return "Uploading…" }
+        }
         if pending.contains(key) || (index.files[key] ?? index.folders[key])?.revision == nil { return "Sync pending" }
         return "Synced up"
     }
@@ -106,6 +112,7 @@ import CryptoKit
         }
         documents.removeAllObjects()
         requested = nil
+        activeTransfer = nil
         server = nil
         publicAddress = nil
         waitingForTunnel = false
@@ -250,6 +257,11 @@ import CryptoKit
                 try await syncFolders(list, server)
                 let projects = Dictionary(list.projects.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
                 let ids = Set(index.files.keys).union(projects.keys)
+                // Mark queued revisions before waiting for the first download.
+                for project in list.projects {
+                    if let link = index.files[project.id], link.revision != project.revision,
+                       document(project.id)?.room.running != true { pending.insert(project.id) }
+                }
                 let openID = requested
                 for key in ids {
                     guard self.server?.libraryID == list.serverID else { return }
@@ -300,10 +312,12 @@ import CryptoKit
         }
     }
     private func sync(_ key: String, _ remote: ServerProject?, _ server: ProjectServer) async throws {
+        defer { if activeTransfer?.id == key { activeTransfer = nil } }
         let doc = document(key)
         if let doc, doc.room.running || writes[doc.session] != nil || doc.isDocumentEdited { return }
         guard let link = index.files[key] else {
             guard let remote else { return }
+            activeTransfer = (key, remote.title, "Downloading")
             let design = try await server.download(key)
             guard self.server?.libraryID == server.libraryID else { return }
             let folder = remote.folderID.flatMap { index.folders[$0]?.url } ?? library.root.appending(path: "Server", directoryHint: .isDirectory)
@@ -332,6 +346,7 @@ import CryptoKit
             project = remote
         } else if link.revision == nil {
             let folder = id(url.deletingLastPathComponent(), folder: true)
+            activeTransfer = (key, url.deletingPathExtension().lastPathComponent, "Uploading")
             project = try await server.create(String(url.deletingPathExtension().lastPathComponent.prefix(100)),
                                               design: Design.decode(bytes), id: key, folderID: folder)
             guard self.server?.libraryID == server.libraryID, index.files[key]?.path == link.path else { return }
@@ -359,10 +374,12 @@ import CryptoKit
                     try doc.room.open(server: server, project: project, replay: doc.design)
                     return
                 }
+                activeTransfer = (key, project.title, "Uploading")
                 let saved = try await server.replace(project, design: Design.decode(bytes))
                 guard try unchanged() else { return }
                 acknowledge(key, saved.revision, bytes)
             } else {
+                activeTransfer = (key, project.title, "Downloading")
                 let incoming = try await server.download(key)
                 guard try unchanged() else { return }
                 if dirty, try Design.decode(bytes) != incoming {
